@@ -8,6 +8,8 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from .prompter import Prompter
 from .pyinquirer_prompter import PyInquirerPrompter
 from .question import Question, _argparse_action_to_question, _subparsers_action_to_question, not_none
+from .rich_prompter import RichPrompter
+from .web_prompter import WebPrompter
 
 #: If set, `InteractiveArgumentParser`'s default prompter (used whenever no
 #: `prompter=` is passed explicitly) is looked up by this name in
@@ -240,6 +242,36 @@ class InteractiveArgumentParser:
             f"invalid value {value!r} for {question.name!r} after {self._MAX_CAST_ATTEMPTS} attempts: {last_error}"
         )
 
+    def _check_prompt_environment(self) -> None:
+        if os.environ.get("INTERACTIVE_ARGPARSE_FORCE_PROMPT") == "1":
+            return
+
+        if isinstance(self._prompter, (PyInquirerPrompter, RichPrompter)):
+            try:
+                if sys.stdin.isatty() and sys.stdout.isatty():
+                    return
+            except (AttributeError, OSError, ValueError):
+                # Missing or closed streams are not usable terminals either.
+                pass
+            reason = "no interactive terminal detected on stdin and stdout"
+        elif isinstance(self._prompter, WebPrompter):
+            # A browser can work without a TTY, e.g. when stdout is piped.
+            ci = os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no", "off")
+            headless = sys.platform.startswith("linux") and not any(
+                os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER")
+            )
+            if not ci and not headless:
+                return
+            reason = "web prompting requires an interactive browser (CI or headless environment detected)"
+        else:
+            return
+
+        action = "pass" if self._enable_by_default else "omit"
+        self._base_parser.error(
+            f"{reason}; pass explicit arguments or {action} {self._flag_option}. "
+            "Set INTERACTIVE_ARGPARSE_FORCE_PROMPT=1 to bypass this check."
+        )
+
     def _call_prompter(self, questions: List[Question]) -> Dict[str, Any]:
         """Calls `self._prompter`, converting any `ValueError`/`TypeError`
         it raises into a normal argparse usage error instead of letting it
@@ -250,6 +282,7 @@ class InteractiveArgumentParser:
         so anyway still deserves the same clean-error treatment as every
         other exhausted-retry path in this class.
         """
+        self._check_prompt_environment()
         try:
             return self._prompter(questions)
         except (TypeError, ValueError) as exc:
