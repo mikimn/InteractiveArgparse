@@ -477,6 +477,102 @@ class _RecordingPrompter(FakePrompter):
         return super().__call__(questions)
 
 
+class TestMutuallyExclusiveGroups:
+    def test_only_the_selected_argument_is_prompted_for(self):
+        parser = argparse.ArgumentParser()
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--use-config-file")
+        group.add_argument("--inline-config")
+        prompter = _RecordingPrompter({
+            "_exclusive_group_1": "--inline-config",
+            "use_config_file": "config.json",
+            "inline_config": "{}",
+        })
+
+        args = InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+
+        assert args.use_config_file is None
+        assert args.inline_config == "{}"
+        assert not hasattr(args, "_exclusive_group_1")
+        (selector,) = prompter.all_calls[0]
+        assert selector.kind == QuestionKind.SINGLE_CHOICE
+        assert selector.choices == ["--use-config-file", "--inline-config"]
+        assert [q.name for q in prompter.all_calls[1]] == ["inline_config"]
+
+    def test_optional_group_can_be_skipped_without_losing_defaults(self):
+        parser = argparse.ArgumentParser()
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument("--count", type=int, default=3)
+        group.add_argument("--all", action="store_true")
+        prompter = FakePrompter({"count": 7, "all": True})
+
+        args = InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+
+        assert args.count == 3
+        assert args.all is False
+        assert prompter.call_count == 1
+
+    def test_flags_with_a_shared_dest_and_typed_values_on_a_subparser(self):
+        parser = argparse.ArgumentParser()
+        run = parser.add_subparsers(dest="command").add_parser("run")
+        flags = run.add_mutually_exclusive_group()
+        flags.add_argument("--enable", dest="enabled", action="store_true")
+        flags.add_argument("--disable", dest="enabled", action="store_false")
+        size = run.add_mutually_exclusive_group()
+        size.add_argument("--count", type=int)
+        size.add_argument("--all", action="store_true")
+        prompter = _RecordingPrompter({
+            "command": "run", "_exclusive_group_1": "--enable",
+            "_exclusive_group_2": "--count", "count": "0",
+        })
+
+        args = InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+
+        assert args.enabled is True
+        assert args.count == 0
+        assert args.all is False
+        assert [q.name for q in prompter.all_calls[-1]] == ["count"]
+
+    def test_invalid_required_choice_reports_usage_error(self, capsys):
+        parser = argparse.ArgumentParser()
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--left", action="store_true")
+        group.add_argument("--right", action="store_true")
+        prompter = FakePrompter({"_exclusive_group_1": "unknown"})
+
+        with pytest.raises(SystemExit) as exc_info:
+            InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+        assert exc_info.value.code == 2
+        assert "--left" in capsys.readouterr().err
+
+    def test_suppressed_defaults_and_unsolicited_answers(self):
+        parser = argparse.ArgumentParser(argument_default=argparse.SUPPRESS)
+        parser.add_argument("--label", dest="_exclusive_group_1", default="original")
+        group = parser.add_mutually_exclusive_group(required=True)
+        group.add_argument("--left", type=int)
+        group.add_argument("--right")
+
+        def prompter(questions):
+            if questions[0].kind == QuestionKind.SINGLE_CHOICE:
+                assert questions[0].name != "_exclusive_group_1"
+                return {questions[0].name: "--left"}
+            return {"_exclusive_group_1": "label", "left": "5", "right": "stale"}
+
+        args = InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+        assert args._exclusive_group_1 == "label"
+        assert args.left == 5
+        assert not hasattr(args, "right")
+
+    def test_cancelling_group_selection_exits_cleanly(self):
+        parser = argparse.ArgumentParser()
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument("--left")
+        group.add_argument("--right")
+        with pytest.raises(SystemExit) as exc_info:
+            InteractiveArgumentParser(parser, prompter=lambda questions: {}).parse_args([])
+        assert exc_info.value.code is None
+
+
 class TestSubparsers:
     def test_subcommand_arguments_are_prompted_for(self):
         parser = argparse.ArgumentParser()

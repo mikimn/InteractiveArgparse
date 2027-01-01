@@ -99,6 +99,20 @@ INTERACTIVE_ARGPARSE_PROMPTER=web python my_script.py
 
 The value is looked up in `Prompter.registry` by name, same as `@interactive("name")`. An unset variable falls back to `PyInquirerPrompter`; a name that isn't registered raises a `ValueError` listing the registered prompters. An explicit `prompter=` argument (or a name passed to `@interactive(...)`) always takes precedence over the environment variable.
 
+## Mutually exclusive arguments
+
+For each `add_mutually_exclusive_group()`, the parser first asks which argument
+to use. For example, given `--use-config-file` and `--inline-config`, choosing
+`--inline-config` prompts only for the inline value. Choosing a flag such as
+`--verbose` applies it immediately. Unselected arguments keep their defaults.
+
+Custom prompters receive these choices as a separate batch of `SINGLE_CHOICE`
+questions named `_exclusive_group_1`, `_exclusive_group_2`, and so on, numbered
+within each parser or subcommand. The parser adds leading underscores if
+a name collides with an argument destination. Return the option spelling from `choices`.
+Optional groups also offer `"(none)"` as the default. Required groups have no
+skip option. The selection names never appear in the resulting `Namespace`.
+
 ## Writing a custom prompter
 
 A prompter is any `Prompter` subclass that implements `__call__` and returns a `{argument_name: raw_answer}` dict:

@@ -1,13 +1,14 @@
 import functools
 import os
 import sys
-from argparse import ArgumentParser, Namespace, SUPPRESS, _SubParsersAction
+from argparse import Action, ArgumentParser, Namespace, SUPPRESS, _SubParsersAction
+from copy import copy
 from dataclasses import replace
 from typing import Any, Callable, Dict, List, Optional, Union
 
 from .prompter import Prompter
 from .pyinquirer_prompter import PyInquirerPrompter
-from .question import Question, _argparse_action_to_question, _subparsers_action_to_question, not_none
+from .question import Question, QuestionKind, _argparse_action_to_question, _subparsers_action_to_question, not_none
 
 #: If set, `InteractiveArgumentParser`'s default prompter (used whenever no
 #: `prompter=` is passed explicitly) is looked up by this name in
@@ -131,7 +132,7 @@ class InteractiveArgumentParser:
         """
         self._populate_namespace_defaults(namespace, parser)
 
-        actions = parser._actions
+        actions = self._select_group_actions(parser, namespace)
         subparsers_action = next(
             (a for a in actions if isinstance(a, _SubParsersAction)), None
         )
@@ -165,6 +166,9 @@ class InteractiveArgumentParser:
                 # argument answer to cast/setattr generically.
                 continue
             question = questions_by_name.get(key)
+            if question is None and parser._mutually_exclusive_groups:
+                # A custom prompter may return stale, unselected alternatives.
+                continue
             if question is not None and question.cast is not None:
                 value = self._cast_answer(question, value)
             setattr(namespace, key, value)
@@ -189,6 +193,64 @@ class InteractiveArgumentParser:
             setattr(namespace, subparsers_action.dest, chosen_name)
 
         return subparsers_action.choices[chosen_name]
+
+    def _select_group_actions(self, parser: ArgumentParser, namespace: Namespace) -> List[Action]:
+        """Choose one member per group before asking for argument values.
+
+        A value equal to its default can still be an explicit choice. Asking
+        up front also works for prompters that render a whole form at once.
+        """
+        selectors = []
+        options = {}
+        grouped = set()
+        for index, group in enumerate(parser._mutually_exclusive_groups, 1):
+            members = {
+                option: action
+                for action in group._group_actions
+                for option in (action.option_strings or [action.dest])
+            }
+            if not members:
+                continue
+            grouped.update(group._group_actions)
+            name = f"_exclusive_group_{index}"
+            while any(action.dest == name for action in parser._actions):
+                name = "_" + name
+            options[name] = members
+            selectors.append(Question(
+                name=name,
+                message="Choose an argument:",
+                kind=QuestionKind.SINGLE_CHOICE,
+                choices=list(members) if group.required else ["(none)", *members],
+                default=None if group.required else "(none)",
+            ))
+
+        if not selectors:
+            return parser._actions
+        answers = self._call_prompter(selectors)
+        if not answers:
+            exit()
+        selected = {}
+        for question in selectors:
+            choice = answers.get(question.name, question.default)
+            if choice not in question.choices:
+                parser.error(f"invalid choice {choice!r} (choose from {question.choices})")
+            if choice == "(none)":
+                continue
+            action = options[question.name][choice]
+            if action.nargs == 0:
+                # The selection itself supplies a flag, including store_false
+                # and store_const actions that may share a destination.
+                action(parser, namespace, [], choice)
+            elif action.default == SUPPRESS:
+                # Ask for the selected value without changing the parser's defaults.
+                selected[action] = copy(action)
+                selected[action].default = None
+            else:
+                selected[action] = action
+        return [
+            selected.get(action, action) for action in parser._actions
+            if action not in grouped or action in selected
+        ]
 
     @staticmethod
     def _populate_namespace_defaults(namespace: Namespace, parser: ArgumentParser) -> None:
