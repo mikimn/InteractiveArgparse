@@ -10,6 +10,23 @@
 | `RichPrompter` | `"rich"` | Terminal prompts via [`rich.prompt`](https://rich.readthedocs.io/en/stable/prompt.html) | none (bundled) |
 | `WebPrompter` | `"web"` | An auto-generated web form, opened in your browser | `pip install InteractiveArgparse[web]` |
 
+## Running without a terminal
+
+For unattended jobs, pass explicit arguments or use `--no_interactive` to let
+argparse handle defaults and required arguments. If the parser actually needs
+to ask a question, it checks the environment before starting a built-in prompt.
+An unavailable prompt produces a usage error (exit code 2).
+
+- PyInquirer and Rich need both standard input and standard output to be terminals.
+- Web can work with redirected streams. It skips starting the server in CI
+  (`CI` set to a true value) and on Linux without a display or configured browser
+  (none of `DISPLAY`, `WAYLAND_DISPLAY`, or `BROWSER` set).
+
+For a test harness or a browser reached from another machine, set
+`INTERACTIVE_ARGPARSE_FORCE_PROMPT=1` to bypass the environment check. This
+doesn't override explicit arguments or make the underlying UI support pipes.
+Custom callables keep control over when they can prompt.
+
 ## Using `RichPrompter`
 
 `rich` is already a bundled dependency (used to build a maintained terminal prompt without PyInquirer's `prompt_toolkit<2.0` pin and `collections.Mapping` compat shim), so no extra install is needed:

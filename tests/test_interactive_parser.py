@@ -1,8 +1,12 @@
 import argparse
+import sys
+from unittest.mock import Mock
 
 import pytest
 
-from interactive_argparse import InteractiveArgumentParser, PyInquirerPrompter, QuestionKind, interactive, Prompter
+from interactive_argparse import (
+    InteractiveArgumentParser, PyInquirerPrompter, QuestionKind, RichPrompter, WebPrompter, interactive, Prompter,
+)
 from interactive_argparse.parse.interactive_parser import PROMPTER_ENV_VAR
 from helpers import FakePrompter
 
@@ -328,6 +332,103 @@ class TestDefaultPrompterEnvVar:
         assert parser._prompter is fake
 
 
+class TestPromptEnvironment:
+    @pytest.fixture
+    def build(self, monkeypatch):
+        monkeypatch.delenv("INTERACTIVE_ARGPARSE_FORCE_PROMPT", raising=False)
+        monkeypatch.delenv(PROMPTER_ENV_VAR, raising=False)
+
+        def make(**kwargs):
+            parser = InteractiveArgumentParser(argparse.ArgumentParser(), **kwargs)
+            parser.add_argument("--name")
+            monkeypatch.setattr(type(parser._prompter), "__call__", lambda self, questions: {"name": "Alice"})
+            return parser
+
+        return make
+
+    @pytest.mark.parametrize("stdin, stdout", [(False, True), (True, False), (False, False)])
+    def test_redirected_terminal_fails_before_prompt(self, build, monkeypatch, capsys, stdin, stdout):
+        monkeypatch.setattr(sys, "stdin", Mock(isatty=lambda: stdin))
+        monkeypatch.setattr(sys, "stdout", Mock(isatty=lambda: stdout))
+        with pytest.raises(SystemExit) as exc:
+            build().parse_args([])
+        assert exc.value.code == 2
+        error = capsys.readouterr().err
+        assert "terminal" in error
+        assert "--no_interactive" in error
+
+    def test_tty_still_prompts(self, build, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", Mock(isatty=lambda: True))
+        monkeypatch.setattr(sys, "stdout", Mock(isatty=lambda: True))
+        assert build().parse_args([]).name == "Alice"
+
+    def test_non_tty_override_and_normal_parsing(self, build, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", None)
+        assert build().parse_args(["--no_interactive"]).name is None
+        assert build().parse_args(["--name", "Bob"]).name == "Bob"
+        monkeypatch.setenv("INTERACTIVE_ARGPARSE_FORCE_PROMPT", "1")
+        assert build().parse_args([]).name == "Alice"
+
+    def test_rich_with_custom_flag(self, build, monkeypatch, capsys):
+        monkeypatch.setattr(sys, "stdin", None)
+        monkeypatch.setenv(PROMPTER_ENV_VAR, "rich")
+        with pytest.raises(SystemExit):
+            build(interactive_flag="ask").parse_args([])
+        assert "--no_ask" in capsys.readouterr().err
+
+    def test_web_checks_ci_not_tty(self, build, monkeypatch):
+        monkeypatch.setattr(sys, "stdin", None)
+        monkeypatch.setenv(PROMPTER_ENV_VAR, "web")
+        monkeypatch.setenv("DISPLAY", ":0")
+        monkeypatch.setenv("CI", "true")
+        with pytest.raises(SystemExit):
+            build().parse_args([])
+        monkeypatch.setenv("CI", "false")
+        assert build().parse_args([]).name == "Alice"
+
+    def test_headless_linux_web(self, build, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setenv(PROMPTER_ENV_VAR, "web")
+        for key in ("CI", "DISPLAY", "WAYLAND_DISPLAY", "BROWSER"):
+            monkeypatch.delenv(key, raising=False)
+        with pytest.raises(SystemExit):
+            build().parse_args([])
+        monkeypatch.setenv("BROWSER", "mybrowser")
+        assert build().parse_args([]).name == "Alice"
+
+    @staticmethod
+    def _parse_unattended(monkeypatch, prompter):
+        monkeypatch.delenv("INTERACTIVE_ARGPARSE_FORCE_PROMPT", raising=False)
+        monkeypatch.setattr(sys, "stdin", None)
+        monkeypatch.setattr(sys, "stdout", None)
+        monkeypatch.setenv("CI", "true")
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--name")
+        return InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+
+    @pytest.mark.parametrize("base_cls", [PyInquirerPrompter, RichPrompter, WebPrompter])
+    def test_builtin_subclasses_override_vs_inherited(self, monkeypatch, base_cls):
+        monkeypatch.setattr(base_cls, "__call__", lambda self, questions: {"name": "UNEXPECTED"})
+
+        class _Overridden(base_cls):
+            def __call__(self, questions):
+                return {"name": "custom"}
+
+        class _Inherited(base_cls):
+            pass
+
+        assert self._parse_unattended(monkeypatch, _Overridden()).name == "custom"
+        with pytest.raises(SystemExit) as exc:
+            self._parse_unattended(monkeypatch, _Inherited())
+        assert exc.value.code == 2
+
+    @pytest.mark.parametrize("base_cls", [PyInquirerPrompter, RichPrompter, WebPrompter])
+    def test_specced_mock_prompter(self, monkeypatch, base_cls):
+        mock_prompter = Mock(spec=base_cls, return_value={"name": "Alice"})
+        assert self._parse_unattended(monkeypatch, mock_prompter).name == "Alice"
+        mock_prompter.assert_called_once()
+
+
 class _FlakyPrompter(Prompter):
     """Returns a canned answer dict per call, in order - lets a test drive a
     prompter through an invalid answer, followed by a corrected one (or
@@ -450,6 +551,7 @@ class TestPrompterExceptionHandling:
         from rich.prompt import Prompt
         from interactive_argparse.parse.rich_prompter import RichPrompter
 
+        monkeypatch.setenv("INTERACTIVE_ARGPARSE_FORCE_PROMPT", "1")
         monkeypatch.setattr(Prompt, "ask", classmethod(lambda cls, **kwargs: "bogus"))
 
         parser = argparse.ArgumentParser(prog="prog")
