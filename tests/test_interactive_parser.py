@@ -4,7 +4,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from interactive_argparse import InteractiveArgumentParser, PyInquirerPrompter, QuestionKind, interactive, Prompter
+from interactive_argparse import (
+    InteractiveArgumentParser, PyInquirerPrompter, QuestionKind, RichPrompter, WebPrompter, interactive, Prompter,
+)
 from interactive_argparse.parse.interactive_parser import PROMPTER_ENV_VAR
 from helpers import FakePrompter
 
@@ -393,6 +395,38 @@ class TestPromptEnvironment:
             build().parse_args([])
         monkeypatch.setenv("BROWSER", "mybrowser")
         assert build().parse_args([]).name == "Alice"
+
+    @staticmethod
+    def _parse_unattended(monkeypatch, prompter):
+        monkeypatch.delenv("INTERACTIVE_ARGPARSE_FORCE_PROMPT", raising=False)
+        monkeypatch.setattr(sys, "stdin", None)
+        monkeypatch.setattr(sys, "stdout", None)
+        monkeypatch.setenv("CI", "true")
+        parser = argparse.ArgumentParser()
+        parser.add_argument("--name")
+        return InteractiveArgumentParser(parser, prompter=prompter).parse_args([])
+
+    @pytest.mark.parametrize("base_cls", [PyInquirerPrompter, RichPrompter, WebPrompter])
+    def test_builtin_subclasses_override_vs_inherited(self, monkeypatch, base_cls):
+        monkeypatch.setattr(base_cls, "__call__", lambda self, questions: {"name": "UNEXPECTED"})
+
+        class _Overridden(base_cls):
+            def __call__(self, questions):
+                return {"name": "custom"}
+
+        class _Inherited(base_cls):
+            pass
+
+        assert self._parse_unattended(monkeypatch, _Overridden()).name == "custom"
+        with pytest.raises(SystemExit) as exc:
+            self._parse_unattended(monkeypatch, _Inherited())
+        assert exc.value.code == 2
+
+    @pytest.mark.parametrize("base_cls", [PyInquirerPrompter, RichPrompter, WebPrompter])
+    def test_specced_mock_prompter(self, monkeypatch, base_cls):
+        mock_prompter = Mock(spec=base_cls, return_value={"name": "Alice"})
+        assert self._parse_unattended(monkeypatch, mock_prompter).name == "Alice"
+        mock_prompter.assert_called_once()
 
 
 class _FlakyPrompter(Prompter):

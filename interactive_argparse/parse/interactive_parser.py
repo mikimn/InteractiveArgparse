@@ -27,6 +27,11 @@ def _resolve_prompter(name: str, source: str = "prompter") -> Prompter:
     return prompter_cls()
 
 
+def _uses_builtin_call(prompter: Any, *builtin_classes: type) -> bool:
+    prompter_call = getattr(type(prompter), "__call__", None)
+    return any(isinstance(prompter, cls) and prompter_call is cls.__call__ for cls in builtin_classes)
+
+
 class InteractiveArgumentParser:
     #: How many times a single question is re-asked after its answer fails
     #: to `cast` (e.g. typing "abc" for an int-typed argument), before giving
@@ -246,7 +251,7 @@ class InteractiveArgumentParser:
         if os.environ.get("INTERACTIVE_ARGPARSE_FORCE_PROMPT") == "1":
             return
 
-        if isinstance(self._prompter, (PyInquirerPrompter, RichPrompter)):
+        if _uses_builtin_call(self._prompter, PyInquirerPrompter, RichPrompter):
             try:
                 if sys.stdin.isatty() and sys.stdout.isatty():
                     return
@@ -254,7 +259,7 @@ class InteractiveArgumentParser:
                 # Missing or closed streams are not usable terminals either.
                 pass
             reason = "no interactive terminal detected on stdin and stdout"
-        elif isinstance(self._prompter, WebPrompter):
+        elif _uses_builtin_call(self._prompter, WebPrompter):
             # A browser can work without a TTY, e.g. when stdout is piped.
             ci = os.environ.get("CI", "").strip().lower() not in ("", "0", "false", "no", "off")
             headless = sys.platform.startswith("linux") and not any(
